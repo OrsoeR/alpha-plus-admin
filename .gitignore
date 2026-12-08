@@ -1,0 +1,46 @@
+﻿# Variables de entorno y secretos
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Bases de datos locales
+*.db
+*.sqlite
+*.sqlite3
+
+# React / Node
+node_modules/
+dist/
+.vite/
+
+# Archivos temporales
+*.log
+*.backup*
+.DS_Store
+
+# Archivos de pruebas y respuestas temporales
+backend/main_actual.txt
+backend/respuesta_series.json
+
+# Scripts auxiliares locales
+/reparar_lineas.py
+/reparar_utf8.py
+
+# Respaldos y versiones antiguas
+*.bak
+*.backup*
+*_backup.py
+*_completo.py
+App_antes_*.jsx
+App_antes_*.js
+App_antes_*.tsx
