@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import SeriesModule from './SeriesModule';
 import AdminModules from './AdminModules';
 import {
@@ -9,7 +9,7 @@ import {
   Save, Database, Server
 } from 'lucide-react';
 
-const API = 'http://127.0.0.1:8000';
+const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
 
 const sections = [
   { id: 'dashboard', label: 'Resumen', icon: LayoutDashboard },
@@ -1401,9 +1401,3 @@ function MovieCard({ movie, onClick, onImport, importing }) {
   );
 }
 export default App;
-
-
-
-
-
-

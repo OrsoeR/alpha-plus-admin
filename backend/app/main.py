@@ -1,15 +1,18 @@
-﻿from pydantic import BaseModel, Field
+from pathlib import Path
+from pydantic import BaseModel, Field
 import httpx
 import re
 import base64
 import binascii
 from typing import Any, Optional
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import hashlib
 import secrets
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from jose import jwt, JWTError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from sqlalchemy import text, func, select
@@ -49,9 +52,10 @@ class Settings(BaseSettings):
     xtream_base_url: str = ""
     xtream_username: str = ""
     xtream_password: str = ""
+    alpha_token_secret: str = ""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=Path(__file__).resolve().parents[1] / ".env",
         env_file_encoding="utf-8",
         extra="ignore"
     )
@@ -79,7 +83,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         settings.frontend_origin,
-        "http://127.0.0.1:5173"
+        "http://127.0.0.1:5173",
+        "http://192.168.1.75:5173"
     ],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
@@ -492,6 +497,185 @@ def create_admin_movie(movie_data: MovieCreate):
         db.close()
 
 
+
+# =========================================================
+# CATALOGO DE PELICULAS PARA ANDROID
+# =========================================================
+
+@app.get(
+    "/api/app/movies",
+    response_model=list[MovieResponse],
+    tags=["Aplicacion Android"]
+)
+def list_app_movies(
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=20, ge=1, le=100)
+):
+    db = SessionLocal()
+
+    try:
+        statement = select(Movie).where(
+            Movie.is_active.is_(True),
+            Movie.source_type.in_(["own", "external"])
+        )
+
+        statement = statement.order_by(Movie.title.asc())
+
+        statement = statement.offset(
+            (page - 1) * per_page
+        ).limit(per_page)
+
+        return db.scalars(statement).all()
+
+    except SQLAlchemyError:
+        raise HTTPException(
+            status_code=500,
+            detail="No fue posible consultar el catalogo de peliculas."
+        )
+
+    finally:
+        db.close()
+
+# =========================================================
+# CATALOGO DE SERIES PARA ANDROID
+# =========================================================
+
+@app.get(
+    "/api/app/series",
+    tags=["Aplicacion Android"]
+)
+def list_app_series(
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=20, ge=1, le=100)
+):
+    db = SessionLocal()
+
+    try:
+        statement = (
+            select(Series)
+            .options(
+                selectinload(Series.seasons)
+                .selectinload(Season.episodes)
+            )
+            .where(
+                Series.is_active.is_(True),
+                Series.source_type.in_(["own", "external"])
+            )
+            .order_by(Series.title.asc())
+            .offset((page - 1) * per_page)
+            .limit(per_page)
+        )
+
+        series_list = db.scalars(statement).all()
+
+        result = []
+
+        for series in series_list:
+            seasons_result = []
+
+            for season in sorted(
+                series.seasons,
+                key=lambda item: item.season_number
+            ):
+                episodes_result = [
+                    {
+                        "id": episode.id,
+                        "provider_id": episode.provider_id,
+                        "title": episode.title,
+                        "episode_number": episode.episode_number,
+                        "description": episode.description,
+                        "duration": episode.duration
+                    }
+                    for episode in sorted(
+                        season.episodes,
+                        key=lambda item: item.episode_number
+                    )
+                    if episode.is_active
+                ]
+
+                seasons_result.append({
+                    "id": season.id,
+                    "provider_id": season.provider_id,
+                    "season_number": season.season_number,
+                    "title": season.title,
+                    "episodes": episodes_result
+                })
+
+            result.append({
+                "id": series.id,
+                "provider_id": series.provider_id,
+                "title": series.title,
+                "description": series.description,
+                "poster_url": series.poster_url,
+                "year": series.year,
+                "rating": series.rating,
+                "category_id": series.category_id,
+                "source_type": series.source_type,
+                "is_active": series.is_active,
+                "seasons": seasons_result
+            })
+
+        return result
+
+    except SQLAlchemyError:
+        raise HTTPException(
+            status_code=500,
+            detail="No fue posible consultar el catalogo de series."
+        )
+
+    finally:
+        db.close()
+
+# =========================================================
+# CATALOGO DE CANALES PARA ANDROID
+# =========================================================
+
+@app.get(
+    "/api/app/channels",
+    tags=["Aplicacion Android"]
+)
+def list_app_channels(
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=100, ge=1, le=200)
+):
+    db = SessionLocal()
+
+    try:
+        statement = (
+            select(Channel)
+            .where(
+                Channel.is_active.is_(True),
+                Channel.source_type.in_(["own", "external"])
+            )
+            .order_by(Channel.name.asc())
+            .offset((page - 1) * per_page)
+            .limit(per_page)
+        )
+
+        channels = db.scalars(statement).all()
+
+        return [
+            {
+                "id": channel.id,
+                "provider_id": channel.provider_id,
+                "name": channel.name,
+                "logo_url": channel.logo_url,
+                "category_id": channel.category_id,
+                "source_type": channel.source_type,
+                "is_active": channel.is_active
+            }
+            for channel in channels
+        ]
+
+    except SQLAlchemyError:
+        raise HTTPException(
+            status_code=500,
+            detail="No fue posible consultar el catalogo de canales."
+        )
+
+    finally:
+        db.close()
+
 # CONSULTAR PELICULAS PROPIAS
 
 @app.get(
@@ -897,7 +1081,7 @@ async def import_external_movie(vod_id: int):
             ),
             category_id=category_id,
             source_url=None,
-            source_type="own",
+            source_type="external",
             is_active=True
         )
 
@@ -2423,7 +2607,7 @@ def delete_admin_channel(channel_id: int):
 def toggle_admin_channel(channel_id: int):
     db = SessionLocal()
     try:
-        item = db.scalar(select(Channel).where(Channel.id == channel_id, Channel.source_type == "own"))
+        item = db.scalar(select(Channel).where(Channel.id == channel_id, Channel.source_type.in_(["own", "external"])))
         if not item: raise HTTPException(404, "Canal propio no encontrado")
         item.is_active = not item.is_active; db.commit(); db.refresh(item); return item
     finally: db.close()
@@ -2432,6 +2616,135 @@ def toggle_admin_channel(channel_id: int):
 # =========================================================
 # HU-16: USUARIOS Y SUSCRIPCIONES
 # =========================================================
+
+
+# =========================================================
+# AUTENTICACION ALPHA+ PARA ANDROID
+# =========================================================
+
+TOKEN_ALGORITHM = "HS256"
+TOKEN_EXPIRE_MINUTES = 480
+security = HTTPBearer(auto_error=False)
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    try:
+        algorithm, iterations, salt, expected = stored_hash.split("$")
+        if algorithm != "pbkdf2_sha256":
+            return False
+
+        calculated = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode(),
+            salt.encode(),
+            int(iterations)
+        ).hex()
+
+        return secrets.compare_digest(calculated, expected)
+    except (ValueError, TypeError):
+        return False
+
+
+def create_access_token(user: User) -> str:
+    if not settings.alpha_token_secret:
+        raise HTTPException(503, "Autenticacion no configurada.")
+
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(user.id),
+        "email": user.email,
+        "role": user.role,
+        "iat": now,
+        "exp": now + timedelta(minutes=TOKEN_EXPIRE_MINUTES)
+    }
+
+    return jwt.encode(
+        payload,
+        settings.alpha_token_secret,
+        algorithm=TOKEN_ALGORITHM
+    )
+
+
+def get_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)
+):
+    if credentials is None:
+        raise HTTPException(401, "Token requerido.")
+
+    if not settings.alpha_token_secret:
+        raise HTTPException(503, "Autenticacion no configurada.")
+
+    try:
+        payload = jwt.decode(
+            credentials.credentials,
+            settings.alpha_token_secret,
+            algorithms=[TOKEN_ALGORITHM]
+        )
+        user_id = int(payload["sub"])
+    except (JWTError, ValueError, TypeError, KeyError):
+        raise HTTPException(401, "Token invalido o expirado.")
+
+    db = SessionLocal()
+    try:
+        user = db.get(User, user_id)
+
+        if user is None or not user.is_active:
+            raise HTTPException(401, "Usuario inactivo o inexistente.")
+
+        return {
+            "id": user.id,
+            "name": user.name,
+            "email": user.email,
+            "role": user.role
+        }
+    finally:
+        db.close()
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=255)
+    password: str = Field(min_length=1, max_length=128)
+
+
+@app.post("/api/auth/login", tags=["Autenticacion"])
+def login(payload: LoginRequest):
+    db = SessionLocal()
+    try:
+        user = db.scalar(
+            select(User).where(
+                func.lower(User.email) == payload.email.strip().lower()
+            )
+        )
+
+        if (
+            user is None
+            or not user.is_active
+            or not verify_password(payload.password, user.password_hash)
+        ):
+            raise HTTPException(401, "Correo o contrase?a incorrectos.")
+
+        return {
+            "access_token": create_access_token(user),
+            "token_type": "bearer",
+            "expires_in": TOKEN_EXPIRE_MINUTES * 60,
+            "user": {
+                "id": user.id,
+                "name": user.name,
+                "email": user.email,
+                "role": user.role
+            }
+        }
+    finally:
+        db.close()
+
+
+@app.get("/api/auth/me", tags=["Autenticacion"])
+def get_my_profile(
+    current_user: dict = Depends(get_current_user)
+):
+    return current_user
+
+
 class UserCreate(BaseModel):
     name: str = Field(min_length=2, max_length=150)
     email: str = Field(min_length=5, max_length=255)
@@ -2609,7 +2922,7 @@ class EPGResponse(BaseModel):
 
 def validate_epg(db, channel_id, start_time, end_time, current_id=None):
     channel = db.get(Channel, channel_id)
-    if not channel or channel.source_type != "own": raise HTTPException(404, "Canal propio no encontrado")
+    if not channel or channel.source_type not in ("own", "external"): raise HTTPException(404, "Canal no encontrado")
     if end_time <= start_time: raise HTTPException(422, "La hora final debe ser posterior a la inicial")
     q = select(EPGProgram).where(EPGProgram.channel_id == channel_id, EPGProgram.start_time < end_time, EPGProgram.end_time > start_time)
     if current_id: q = q.where(EPGProgram.id != current_id)
@@ -2619,7 +2932,7 @@ def validate_epg(db, channel_id, start_time, end_time, current_id=None):
 def admin_epg(channel_id: Optional[int] = None, date: Optional[str] = None):
     db = SessionLocal()
     try:
-        q = select(EPGProgram).join(Channel).where(Channel.source_type == "own")
+        q = select(EPGProgram).join(Channel).where(Channel.source_type.in_(["own", "external"]))
         if channel_id: q = q.where(EPGProgram.channel_id == channel_id)
         if date:
             try: day = datetime.fromisoformat(date).date()
