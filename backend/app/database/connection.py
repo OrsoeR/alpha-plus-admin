@@ -1,26 +1,32 @@
+﻿import os
 from pathlib import Path
+
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
-# Base de datos propia de Alpha+
-DB_PATH = Path(__file__).resolve().parents[2] / "alpha_plus.db"
+# Ruta local para desarrollo
+DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "alpha_plus.db"
+
+# En Azure se utilizará la ruta persistente configurada
+DB_PATH = Path(
+    os.getenv("ALPHA_DATABASE_PATH", str(DEFAULT_DB_PATH))
+).expanduser()
+
 DATABASE_URL = f"sqlite:///{DB_PATH.as_posix()}"
 
-# Configuración de SQLite
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False}
+    connect_args={"check_same_thread": False},
+    pool_pre_ping=True,
 )
 
-# Sesiones para consultar y modificar la base de datos
 SessionLocal = sessionmaker(
     autocommit=False,
     autoflush=False,
-    bind=engine
+    bind=engine,
 )
 
 
-# Clase base para todos los modelos
 class Base(DeclarativeBase):
     pass
 
